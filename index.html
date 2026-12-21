@@ -932,11 +932,12 @@ function debitDate(t){if(t.chargeDate)return{date:t.chargeDate,est:false};const 
 function avail(){const bk=meta().bank;if(!bk||bk.amount==null||!bk.at)return{ok:false};
   const U=dkey(new Date(bk.at)),cur=mkey(),endCur=pEnd(cur),today=dkey();const um=pm(U);
   const after=t=>t.date>U||(t.date===U&&(t.createdAt||0)>bk.at);
-  const recAfter=t=>after(t)||(!t.recurId&&(!t.source||t.source==='manual')&&(t.createdAt||0)>bk.at);
+  const U2=dkey(new Date(parseD(U).getTime()-2*864e5));
+  const recAfter=t=>after(t)||(!t.recurId&&(!t.source||t.source==='manual')&&(t.createdAt||0)>bk.at&&t.date>=U2);
   const adjAfter=t=>!recAfter(t)&&t.adj?r2(t.adj.filter(a=>a.at>bk.at&&a.date<=today).reduce((x,a)=>x+(+a.d||0),0)):0;
   const charges=[],review=[];
   for(let m=um<=cur?um:cur;m<=cur;m=addM(m,1)){for(const o of occs('x',m)){if(o.status==='cancelled'||o.date>endCur)continue;
-    if(o.status==='paid'){if(after(o.link))charges.push({o,amount:+o.link.amount||0,why:'paidAfter'});continue}
+    if(o.status==='paid'){if(after(o.link)||!o.it.auto&&(o.link.createdAt||0)>bk.at)charges.push({o,amount:+o.link.amount||0,why:'paidAfter'});continue}
     if(o.date>=U)charges.push({o,amount:+o.amount||0,why:'planned'});else review.push({o,amount:+o.amount||0})}}
   // live balance: a fixed charge marked paid after the manual entry (not in cash) already came off the bank -> deducted from the balance, not listed as a future charge
   const liveFix=[];for(let i=charges.length-1;i>=0;i--){const c=charges[i];if(c.why==='paidAfter'&&c.o.link.date<=today&&c.o.link.method!=='מזומן'){liveFix.unshift(c);charges.splice(i,1)}}
@@ -2057,7 +2058,7 @@ function insights(){const out=[],A=avail(),K=calc(mkey()),today=dkey(),cfg=alert
   const D=spendData(3);D.subs.filter(s=>s.change>0).forEach(s=>add('sub_'+s.name,'o','💸',`המחיר של ״${s.name}״ עלה ב-${fm(s.change)} לחודש.`,null));
   D.fixUp.forEach(f=>add('fix_'+f.name,'o','📈',`החיוב הקבוע ״${f.name}״ עלה מ-${fm(f.from)} ל-${fm(f.to)}.`,null));
   D.anom.filter(a=>a.t.date.startsWith(mkey())).slice(0,1).forEach(a=>add('anom_'+a.t.id,'o','❗',`הוצאה חריגה: ${a.t.desc||catOf(a.t.catId)?.name||''} ${fm(a.t.amount)} (פי ${Math.round(a.t.amount/a.md)} מהרגיל).`,null));
-  const rc=recon();if(rc.ok&&!rc.match&&Math.abs(rc.gap)>=cfg.gap)add('recon','o','🔍',`יש פער של ${fm(Math.abs(rc.gap))} בין יתרת הבנק למה שנרשם.`,null);
+  const rc=recon();if(rc.ok&&!rc.match&&Math.abs(rc.gap)>=cfg.gap)add('recon',rc.gap>0?'g':'o',rc.gap>0?'🟢':'🔍',rc.gap>0?`יש בבנק ${fm(rc.gap)} יותר ממה שנרשם באפליקציה. זה לטובתך: מרווח ביטחון.`:`בבנק יש ${fm(-rc.gap)} פחות ממה שנרשם באפליקציה. כנראה הוצאה שלא נרשמה, כמו ביט, עמלה או מזומן.`,null);
   const fc=forecastEOM();if(fc.ok&&fc.value<0)add('eom','r','🔮',`לפי התחזית, בסוף החודש יחסרו ${fm(-fc.value)} אם התקציב ינוצל כולו.`,'התחזית לסוף החודש שלילית. מה לעשות?');
   return out}
 function propHTML(p,ci,mi){const A=ACTIONS[p.action];const rows=Object.entries(p.f).filter(([k,v])=>v!=null&&v!==''&&PROP_L[k]).map(([k,v])=>`<div><span>${PROP_L[k]}</span><b>${esc(['amount','balance','payment','principal','prepayFee'].includes(k)?fm(v):k==='category'?(p.res?.catName||v):k==='fund'?(p.res?.fundName||v):k==='loan'?(p.res?.loanName||v):v)}</b></div>`).join('');
@@ -2159,7 +2160,8 @@ function recon(){const bk=meta().bank;if(!bk||bk.amount==null)return{ok:false};c
   return{ok:true,prev:p,cur:bk,P,N,days,outs,ins,outT,inT,expected,gap,causes,match:Math.abs(gap)<1}}
 function reconHTML(){const r=recon();
   if(!r.ok)return `<div class="card"><div class="eyebrow">התאמת יתרה</div><h2>בדיקה מול הבנק</h2><p class="small mute" style="margin:0">${meta().bank?'הבדיקה תתאפשר אחרי העדכון הבא של יתרת העו״ש. אז נשווה בין היתרה הקודמת, מה שנרשם מאז והיתרה החדשה.':'הזן יתרת עו״ש כדי להתחיל.'}</p></div>`;
-  return `<div class="card"><div class="hd"><div><div class="eyebrow">התאמת יתרה</div><h2>${r.match?'היתרה מתאימה למה שנרשם':'נמצא פער של '+fm(Math.abs(r.gap))}</h2></div><span class="st ${r.match?'paid':'cancelled'}">${r.match?'תואם':'לבדיקה'}</span></div>
+  return `<div class="card"><div class="hd"><div><div class="eyebrow">התאמת יתרה</div><h2>${r.match?'היתרה מתאימה למה שנרשם':r.gap>0?'פער לטובתך: '+fm(r.gap):'חסרים '+fm(-r.gap)+' בבנק'}</h2></div><span class="st ${r.match||r.gap>0?'paid':'cancelled'}">${r.match?'תואם':r.gap>0?'מרווח ביטחון':'לבדיקה'}</span></div>
+   ${!r.match?`<p class="small" style="margin:0 0 10px;color:var(--ink2)">${r.gap>0?'בבנק יש יותר כסף ממה שהאפליקציה ציפתה. זה טוב: כנראה הכנסה או זיכוי שלא נרשמו, או הוצאה שנרשמה פעמיים. אפשר להתייחס לזה כמרווח ביטחון.':'בבנק יש פחות כסף ממה שהאפליקציה ציפתה. כנראה יצא כסף שלא נרשם. כדאי לבדוק את הסיבות למטה.'}</p>`:''}
    <div class="fl"><div><span>יתרה קודמת (${r.P.split('-').reverse().join('.')})</span><b class="num">${fm(r.prev.amount)}</b></div>
     <div><span>פחות יציאות שנרשמו מאז (${r.outs.length})</span><b class="num x">−${fm(r.outT)}</b></div>
     <div><span>ועוד הכנסות שנרשמו מאז (${r.ins.length})</span><b class="num g">+${fm(r.inT)}</b></div>
@@ -2502,12 +2504,13 @@ function shTx(){const t=SH.id?S.tx[SH.id]:null,d=t||SH.d||{};const isNew=!t;
     if(!okDate(date))return fail('בחר תאריך');
     const now=Date.now();const o={...(t||{}),id:t?.id||uid(),date,amount:r2(amount),catId,icon:cv('icon'),desc:fv('fDesc').trim(),note:fv('fTxNote').trim().slice(0,200),method:cv('method'),
       source:t?.source||'manual',status:t?(ck('fOff')?'handled':'ok'):'ok',createdAt:t?.createdAt||now,updatedAt:now};
+    if(t&&r2(+t.amount||0)!==o.amount)o.adj=[...(t.adj||[]),{at:now,d:r2(o.amount-(+t.amount||0)),date:dkey()}].slice(-60);
     if(!SH.confirm&&o.status==='ok'){const dup=similar(o);if(dup){SH.confirm=true;$('#shSave').textContent='שמור בכל זאת';
       return fail(`נראה שכבר קיימת הוצאה דומה: ${fm(dup.amount)} ב${catOf(dup.catId)?.name||''} (${fmtD(dup.date)}${dup.desc?', '+dup.desc:''}). כדי למנוע ספירה כפולה, בדוק לפני השמירה.`)}}
     const m=pm(date),before=calc(m).rows.find(r=>r.c.id===catId);
     if(t&&t.source==='import'&&t.catId!==catId&&t.desc)learnRule(t.desc.replace(/^זיכוי: /,''),catId);
     const un=undoSnap([['tx',o.id],['moves',t?.moveId]]);put('tx',o.id,o);if(t?.moveId&&S.moves[t.moveId])put('moves',t.moveId,{...S.moves[t.moveId],amount:o.amount,date:o.date});
-    closeSheet();if(m!==S.ui.month)S.ui.month=m;render();UNDO_NEXT=un;afterAlert(catId,m,before);UNDO_NEXT=null},
+    closeSheet();if(m!==S.ui.month)S.ui.month=m;render();UNDO_NEXT=un;afterAlert(catId,m,before,false,bankNote(o));UNDO_NEXT=null},
    ()=>{const un=undoSnap([['tx',t.id],['moves',t.moveId],['occ',t.recurId&&t.occDate?'x_'+t.recurId+'_'+t.occDate:null]]);if(t.moveId&&S.moves[t.moveId])put('moves',t.moveId,null);
     if(t.recurId&&t.occDate){const ok='x_'+t.recurId+'_'+t.occDate;put('occ',ok,{...(S.occ[ok]||{}),noAuto:true})}
     put('tx',t.id,null);closeSheet();UNDO_NEXT=un;toast('ההוצאה נמחקה');render()})}
@@ -2516,11 +2519,12 @@ function linkFix(t,key){const o=findOcc('x',key);if(!o||!S.tx[t.id])return;const
   put('tx',id,{...t,id,catId:o.it.catId||t.catId,source:'recurring',recurId:o.it.id,occDate:o.date,status:'ok',origSource:t.source,origId:t.id,createdAt:prev?.createdAt||t.createdAt||now,updatedAt:now});put('tx',t.id,null);
   if(S.occ['x_'+key]?.status==='cancelled')put('occ','x_'+key,{...S.occ['x_'+key],status:null});
   closeSheet();render();UNDO_NEXT=un;toast(`חובר ל״${o.it.name}״. מופיע עכשיו פעם אחת${prev?', במקום הסימון הקודם של '+fm(prev.amount):''}`,'good')}
-function afterAlert(catId,m,before,quiet){const r=calc(m).rows.find(x=>x.c.id===catId);if(!r){if(!quiet)toast('נשמר','good');return}
+function bankNote(t){if(!meta().bank||!t||t.status!=='ok')return'';if(isCredit(t))return' · באשראי: יורד מהעו״ש ביום החיוב ('+sdd(debitDate(t).date)+'), וכבר ירד מ״פנוי באמת״';if(t.method==='מזומן')return' · מזומן לא יורד מהעו״ש';const b=bankNow();return b!=null?' · העו״ש עכשיו '+fm(b):''}
+function afterAlert(catId,m,before,quiet,extra=''){const r=calc(m).rows.find(x=>x.c.id===catId);if(!r){if(!quiet)toast('נשמר'+extra,'good',extra?4200:undefined);return}
   const lb=before?lvl(before.u,before.b):0,la=lvl(r.u,r.b);
   if(r.st==='red'&&before?.st!=='red')toast(r.b?`חרגת מהתקציב של ${r.c.name} ב-${fm(-r.left)}`:`אין תקציב ל${r.c.name}`,'bad',4200);
   else if(la>lb)toast(la>=100?`הגעת ל-100% מהתקציב של ${r.c.name}`:`שים לב: הגעת ל-${la}% מהתקציב של ${r.c.name}. נשארו ${fm(r.left)}`,'warn',4200);
-  else if(!quiet)toast(r.b?`נשמר · נשארו ${fm(r.left)} ב${r.c.name}`:'נשמר','good')}
+  else if(!quiet)toast((r.b?`נשמר · נשארו ${fm(r.left)} ב${r.c.name}`:'נשמר')+extra,'good',extra?4200:undefined)}
 
 function shInc(){const t=SH.id?S.inc[SH.id]:null,d=t||SH.d||{};const isNew=!t;const locked=t?.type==='fund';
   $('#shIn').innerHTML=shellH(isNew?'הכנסה חדשה':'עריכת הכנסה',`
@@ -2873,7 +2877,7 @@ function shBank(){const bk=meta().bank,bn=bankNow();
   restoreForm(SH.form);
   bindShell(()=>{const a=pnum(fv('fAmt'));if(a==null)return fail('הזן סכום');const v=Math.abs(a)*(ck('fNeg')||a<0?-1:1);
     const mm=meta(),prev=mm.bank;put('meta','main',{...mm,bank:{amount:r2(v),at:Date.now()},bankHist:prev?[...(mm.bankHist||[]),prev].slice(-24):(mm.bankHist||[])});closeSheet();render();
-    const rc=recon();toast(rc.ok&&!rc.match?`יתרת הבנק עודכנה. יש פער של ${fm(Math.abs(rc.gap))} מול מה שנרשם. פירוט במסך ״כספים״`:'יתרת הבנק עודכנה'+(rc.ok?' ומתאימה למה שנרשם':''),rc.ok&&!rc.match?'warn':'good',rc.ok&&!rc.match?5200:2400)})}
+    const rc=recon();toast(rc.ok&&!rc.match?(rc.gap>0?`יתרת הבנק עודכנה. יש ${fm(rc.gap)} יותר ממה שנרשם, לטובתך`:`יתרת הבנק עודכנה. חסרים ${fm(-rc.gap)} לעומת מה שנרשם. פירוט במסך ״כספים״`):'יתרת הבנק עודכנה'+(rc.ok?' ומתאימה למה שנרשם':''),rc.ok&&!rc.match?'warn':'good',rc.ok&&!rc.match?5200:2400)})}
 
 /* ================= wiring ================= */
 document.querySelectorAll('nav.bot button[data-tab]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.tab)));
