@@ -938,7 +938,7 @@ function avail(){const bk=meta().bank;if(!bk||bk.amount==null||!bk.at)return{ok:
   const charges=[],review=[];
   for(let m=um<=cur?um:cur;m<=cur;m=addM(m,1)){for(const o of occs('x',m)){if(o.status==='cancelled'||o.date>endCur)continue;
     if(o.status==='paid'){if(after(o.link)||!o.it.auto&&(o.link.createdAt||0)>bk.at)charges.push({o,amount:+o.link.amount||0,why:'paidAfter'});continue}
-    if(o.date>=U)charges.push({o,amount:+o.amount||0,why:'planned'});else review.push({o,amount:+o.amount||0})}}
+    if(o.date>=U||o.st.notYet)charges.push({o,amount:+o.amount||0,why:'planned'});else review.push({o,amount:+o.amount||0})}}
   // live balance: a fixed charge marked paid after the manual entry (not in cash) already came off the bank -> deducted from the balance, not listed as a future charge
   const liveFix=[];for(let i=charges.length-1;i>=0;i--){const c=charges[i];if(c.why==='paidAfter'&&c.o.link.date<=today&&c.o.link.method!=='מזומן'){liveFix.unshift(c);charges.splice(i,1)}}
   const chargesTot=charges.reduce((a,c)=>a+c.amount,0);
@@ -959,6 +959,7 @@ function avail(){const bk=meta().bank;if(!bk||bk.amount==null||!bk.at)return{ok:
   // not guessed: activity after the snapshot that the user should reflect by updating the balance
   const savIds=new Set(cats(true).filter(c=>c.kind==='s').map(c=>c.id));
   const card=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&isCredit(t)&&!savIds.has(t.catId)).map(t=>({t,...debitDate(t)})).filter(x=>x.date>U||(x.date===U&&(x.t.createdAt||0)>bk.at)).sort((a,b)=>a.date.localeCompare(b.date));
+  const cf=meta().cardFix;if(cf&&cf.amount&&cf.until>=today)card.push({t:{id:'cardfix',desc:'תיקון לפי מה שמופיע באשראי',amount:+cf.amount,catId:null,icon:'🧾',date:dkey(new Date(cf.at))},date:cf.until,est:false});
   const cardTot=r2(card.reduce((a,x)=>a+(+x.t.amount||0),0));
   // live balance: expenses (not credit card, not cash) and incomes recorded after the manual entry, up to today, move the balance automatically
   const bankTx=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&!t.recurId&&!isCredit(t)&&t.method!=='מזומן'&&!savIds.has(t.catId)&&t.date<=today);
@@ -1044,6 +1045,7 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
     <button class="h-st" type="button" data-why="eom"><span class="hs-l">סוף החודש <span class="tg fc">תחזית</span></span><b class="num ${fc.ok&&fc.value<0?'neg':''}">${fc.ok?fm(fc.value):'—'}</b><span class="hs-s">${fc.ok?'אם התקציב ינוצל כולו':'צריך יתרת עו״ש'}</span></button>
    </div>`:`<div class="h-stats"><div class="h-st"><span class="hs-l">הכנסות ב${MONTHS[+m.slice(5)-1]}</span><b class="num">${fm(K.income)}</b></div><div class="h-st"><span class="hs-l">הוצאות ב${MONTHS[+m.slice(5)-1]}</span><b class="num">${fm(K.expReal)}</b></div></div>`}
   </section>
+  ${isCur?`<button class="notice" type="button" id="hWiz">${I('info')}<span><b>המספרים לא מסתדרים?</b> כמה שאלות קצרות, ואני מסדר את העו״ש, ״פנוי באמת״ והתקציב לפי המצב האמיתי.</span></button>`:''}
   <div class="qa2" role="group" aria-label="פעולות מהירות">
    <button type="button" id="hX"><span style="background:var(--redl);color:var(--red)">${I('up')}</span>הוצאה</button>
    <button type="button" id="hI"><span style="background:var(--greenl);color:var(--greend)">${I('down')}</span>הכנסה</button>
@@ -1098,7 +1100,7 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
    ${K.planned?'<p class="note">החלק המקווקו בפס הוא הוצאה קבועה מתוכננת שעוד לא ירדה.</p>':''}</div>
   </div>
   <div class="sec"><h3>עוד במאזן</h3></div><div class="card list">${toolsH()}</div>`;
-  $('#tBank').addEventListener('click',()=>openSheet('bank'));$('#hNoBank')?.addEventListener('click',()=>openSheet('bank'));$('#hX').addEventListener('click',()=>openSheet('tx'));$('#hI').addEventListener('click',()=>openSheet('inc'));$('#hS').addEventListener('click',()=>openSheet('add'));bindAvail();$('#tInc')?.addEventListener('click',()=>openSheet('inc'));$('#tFix')?.addEventListener('click',()=>go('fix'));
+  $('#tBank').addEventListener('click',()=>openSheet('bank'));$('#hWiz')?.addEventListener('click',()=>openSheet('wiz'));$('#hNoBank')?.addEventListener('click',()=>openSheet('bank'));$('#hX').addEventListener('click',()=>openSheet('tx'));$('#hI').addEventListener('click',()=>openSheet('inc'));$('#hS').addEventListener('click',()=>openSheet('add'));bindAvail();$('#tInc')?.addEventListener('click',()=>openSheet('inc'));$('#tFix')?.addEventListener('click',()=>go('fix'));
 }
 
 function onboard(){return `<div class="card ob"><div class="eyebrow">ברוך הבא</div><h2>בוא נבנה את התקציב שלך</h2>
@@ -2444,7 +2446,7 @@ const emoH=(name,val,none)=>`<div class="emog" data-chips="${name}">${none?`<but
 const colH=(name,val)=>`<div class="colg" data-chips="${name}">${PAL.map(p=>`<button type="button" class="chip col ${p===val?'on':''}" data-v="${p}" style="background:${p}" aria-label="צבע"></button>`).join('')}</div>`;
 const amtH=(v,label='סכום')=>`<label class="f">${label}<div class="amtw"><input class="inp amt" id="fAmt" inputmode="decimal" autocomplete="off" placeholder="0" value="${v!=null&&v!==''?esc(v):''}"><span>₪</span></div></label>`;
 function openSheet(mode,id,draft){SH={mode,id:id||null,d:draft?{...draft}:null,confirm:false,del:0};
-  const B={add:shAdd,menu:shMenu,tx:shTx,inc:shInc,cat:shCat,fund:shFund,move:shMove,bank:shBank,rexp:shRexp,bimp:shBimp,catfix:shCatfix,myfix:shMyfix,rinc:shRinc,occ:shOcc,avail:shAvail,loan:shLoan,dec:shDec,asset:shAsset,why:shWhy}[mode];if(!B)return;B();if(!SH)return;
+  const B={add:shAdd,menu:shMenu,tx:shTx,inc:shInc,cat:shCat,fund:shFund,move:shMove,bank:shBank,wiz:shWiz,rexp:shRexp,bimp:shBimp,catfix:shCatfix,myfix:shMyfix,rinc:shRinc,occ:shOcc,avail:shAvail,loan:shLoan,dec:shDec,asset:shAsset,why:shWhy}[mode];if(!B)return;B();if(!SH)return;
   $('#sheet').classList.add('on');document.body.classList.add('modal');$('#shIn').scrollTop=0;
   if(!id&&['tx','inc','move','bank'].includes(mode)&&matchMedia('(hover:hover)').matches)setTimeout(()=>$('#fAmt')?.focus(),60);snap()}
 const PH={bud:['תקציב','cat'],tx:['תנועות','tx'],goals:['יעדים','goal'],ai:['היועץ שלי','ai'],money:['מצב כספי'],flow:['תזרים'],fix:['קבועים'],fv:['קבועות ומשתנות'],loans:['הלוואות'],nw:['שווי נקי'],dec:['החלטות'],rep:['דוחות וניתוח'],imp:['ייבוא עסקאות'],set:['הגדרות']};
@@ -2869,6 +2871,61 @@ function shMove(){const d=SH.d||{};const f=S.funds[d.fundId];if(!f){SH=null;retu
       else{const iid=uid();put('inc',iid,{id:iid,date,amount:a,type:'fund',desc:'משיכה מ'+f.name,moveId:id,createdAt:Date.now()});mv.incId=iid}}
     put('moves',id,mv);closeSheet();render();toast(dep?'ההפקדה נשמרה':'המשיכה נשמרה','good')})}
 
+/* ===== "let's put things in order": a short questionnaire that explains each number and fixes it to the real situation ===== */
+function shWiz(){const w=SH.w||(SH.w={step:0,paid:{},sav:{}});const A=avail(),m=mkey(),M=budModel(m),today=dkey();
+  const occP=occs('x',m).filter(o=>o.status==='planned');const savL=A.ok?A.sav.filter(x=>x.amount>0):[];
+  const steps=['intro','bank','card','fixed',...(savL.length?['sav']:[]),'sum'];const st=steps[Math.min(w.step,steps.length-1)],last=st==='sum';
+  const num=v=>`<b class="num">${fm(v)}</b>`;const box=t=>`<div class="av-n">${t}</div>`;const yn=(name,val,a,b)=>chipsH(name,[['y',a],['n',b]],val||'');
+  let body='',title='בוא נעשה סדר';
+  if(st==='intro'){body=`<p class="small" style="margin:0 0 10px;color:var(--ink2)">באפליקציה יש שלושה מספרים שונים. הם לא אמורים להיות שווים, כי כל אחד עונה על שאלה אחרת:</p>
+    <div class="av-f"><div><span><b>יתרת עו״ש</b><br><span class="tiny mute">כמה כסף יש בבנק עכשיו</span></span>${A.ok?num(A.bank):'—'}</div>
+     <div><span><b>פנוי באמת</b><br><span class="tiny mute">עו״ש פחות מה שכבר מחויב לצאת: אשראי שעוד לא ירד, קבועים וחיסכון</span></span>${A.ok?num(A.free):'—'}</div>
+     <div><span><b>נשאר להוציא</b><br><span class="tiny mute">כמה מותר עוד להוציא לפי התקציב. זו מסגרת, לא כסף בבנק</span></span>${num(M.left)}</div></div>
+    <p class="small mute" style="margin:10px 0 0">אשאל אותך ${steps.length-2} שאלות קצרות. כדאי לפתוח לידך את אפליקציית הבנק ואת אפליקציית האשראי. שום דבר לא נשמר עד הסוף.</p>`}
+  if(st==='bank'){title='1. כמה יש בעו״ש?';body=`${amtH(w.bank??(A.ok?Math.abs(A.bank):''),'היתרה שמופיעה עכשיו באפליקציית הבנק')}
+    <label class="sw"><span>החשבון במינוס</span><input type="checkbox" id="fNeg" ${(w.bank!=null?w.neg:A.ok&&A.bank<0)?'checked':''}></label>
+    ${box(A.ok?`לפי מה שרשום, האפליקציה חושבת שיש ${num(A.bank)}. היא לא מחוברת לבנק, אז המספר שלך קובע.`:'עוד לא הזנת יתרה.')}`}
+  if(st==='card'){title='2. כרטיס אשראי';const cd=w.cardDay||cardDay()||10;
+    body=`<label class="f">באיזה יום בחודש יורד החיוב של הכרטיס מהבנק?<select class="inp" id="wCd">${Array.from({length:28},(_,i)=>i+1).map(d=>`<option value="${d}" ${d===cd?'selected':''}>${d} בחודש</option>`).join('')}</select></label>
+    <label class="f">כמה מופיע באפליקציית האשראי כחיוב הקרוב, שעוד לא ירד מהבנק?<div class="amtw"><input class="inp amt" id="wCard" inputmode="decimal" placeholder="0" value="${w.card!=null?w.card:''}"><span>₪</span></div></label>
+    ${box(`לפי העסקאות שרשמת באשראי, האפליקציה חושבת שיורדים עוד ${num(A.ok?r2(A.cardTot-(meta().cardFix&&A.card.some(x=>x.t.id==='cardfix')?+meta().cardFix.amount:0)):0)}. אם במספר שלך יש הבדל, אוסיף שורת תיקון עד יום החיוב. אם אתה לא יודע, השאר ריק.`)}`}
+  if(st==='fixed'){title='3. הוצאות קבועות';
+    body=occP.length?`<p class="small" style="margin:0 0 8px;color:var(--ink2)">אלה ההוצאות הקבועות של המחזור שעוד לא סומנו כשולמו. מה כבר ירד מהבנק?</p>
+     ${occP.map(o=>`<div class="mmr" style="display:block"><b>${esc(o.it.name)}</b> <span class="tiny mute">${fm(o.amount)} · ${fmtD(o.date)}${o.date<today?' · התאריך עבר':''}</span>${yn('p_'+o.key,w.paid[o.key],'כבר ירד','עוד לא')}</div>`).join('')}
+     ${box('מה שכבר ירד יסומן ״שולם״. מה שעוד לא ירד יישאר שמור מ״פנוי באמת״.')}`:box('אין הוצאות קבועות שמחכות לתשלום במחזור הזה. אפשר להמשיך.')}
+  if(st==='sav'){title='4. חיסכון';
+    body=`<p class="small" style="margin:0 0 8px;color:var(--ink2)">לפי התקציב, אלה סכומים שעוד אמורים לעבור לחיסכון החודש. הם שמורים מ״פנוי באמת״. אתה באמת מתכנן להעביר אותם?</p>
+     ${savL.map(x=>`<div class="mmr" style="display:block"><b>${esc(x.c.name)}</b> <span class="tiny mute">עוד ${fm(x.amount)} מתוך ${fm(x.b)}</span>${yn('s_'+x.c.id,w.sav[x.c.id],'כן, אעביר','לא החודש')}</div>`).join('')}
+     ${box('אם תבחר ״לא החודש״, אקטין את תקציב החיסכון של המחזור הזה למה שכבר הועבר, והכסף יחזור ל״פנוי באמת״.')}`}
+  if(st==='sum'){title='הסיכום';const bank=w.bank!=null?(w.neg?-1:1)*Math.abs(w.bank):(A.ok?A.bank:0);
+    const appCard=A.ok?r2(A.cardTot-(A.card.find(x=>x.t.id==='cardfix')?.t.amount||0)):0,card=w.card!=null?w.card:appCard;
+    const fixLeft=r2(occP.filter(o=>w.paid[o.key]!=='y'&&(o.date>=today||o.st.notYet)||w.paid[o.key]==='n').reduce((a,o)=>a+o.amount,0));
+    const sav=r2(savL.filter(x=>w.sav[x.c.id]!=='n').reduce((a,x)=>a+x.amount,0)),free=r2(bank-card-fixLeft-sav);
+    const paidN=occP.filter(o=>w.paid[o.key]==='y'),noSav=savL.filter(x=>w.sav[x.c.id]==='n');
+    const lessBud=r2(noSav.reduce((a,x)=>a+x.amount,0));
+    body=`<div class="av-f"><div><span>יתרת עו״ש</span>${num(bank)}</div><div><span>פחות אשראי שעוד לא ירד</span><b class="num x">−${fm(card)}</b></div><div><span>פחות קבועים שעוד לא ירדו</span><b class="num x">−${fm(fixLeft)}</b></div><div><span>פחות חיסכון שעוד תעביר</span><b class="num b">−${fm(sav)}</b></div><div class="tot"><span>פנוי באמת</span><b class="num ${free<0?'r':'g'}">${fm(free)}</b></div></div>
+     <div class="av-f" style="margin-top:10px"><div class="tot"><span>נשאר להוציא לפי התקציב</span>${num(M.left)}</div></div>
+     ${box(`<b>מה יקרה כשתלחץ ״שמירה״:</b><br>• יתרת העו״ש תהיה ${fm(bank)}.${w.card!=null&&Math.abs(card-appCard)>=1?`<br>• תתווסף שורת תיקון לאשראי של ${fm(r2(card-appCard))} עד יום החיוב.`:''}${paidN.length?`<br>• ${paidN.length} הוצאות קבועות יסומנו ״שולם״.`:''}${noSav.length?`<br>• תקציב החיסכון החודש יקטן ב-${fm(lessBud)}.`:''}`)}
+     <p class="tiny mute" style="margin:8px 0 0">״פנוי באמת״ הוא הכסף שאפשר להשתמש בו היום. ״נשאר להוציא״ הוא כמה מותר לפי התקציב. אם ״פנוי באמת״ נמוך מ״נשאר להוציא״, אין בבנק מספיק כסף לכל התקציב עד סוף המחזור.</p>`}
+  $('#shIn').innerHTML=shellH(title,body,{saveTxt:last?'שמירה':st==='intro'?'בוא נתחיל':'המשך',extra:w.step>0?`<button type="button" class="btn ghost" id="wBack" style="width:100%;margin-top:8px">חזרה</button>`:''});
+  $('#wBack')?.addEventListener('click',()=>{w.step=Math.max(0,w.step-1);shWiz()});
+  bindShell(()=>{
+    if(st==='bank'){const a=pnum(fv('fAmt'));if(a==null)return fail('הזן את היתרה מהבנק');w.bank=Math.abs(a);w.neg=ck('fNeg')||a<0}
+    if(st==='card'){w.cardDay=+fv('wCd')||10;const v=String(fv('wCard')).trim();w.card=v===''?null:pnum(v);if(v!==''&&(w.card==null||w.card<0))return fail('סכום לא תקין');
+      if(w.cardDay!==cardDay())put('meta','main',{...meta(),cardDay:w.cardDay})}
+    if(st==='fixed')occP.forEach(o=>{const v=cv('p_'+o.key);if(v)w.paid[o.key]=v});
+    if(st==='sav')savL.forEach(x=>{const v=cv('s_'+x.c.id);if(v)w.sav[x.c.id]=v});
+    if(!last){w.step++;shWiz();return}
+    const now=Date.now();
+    occP.filter(o=>w.paid[o.key]==='y').forEach(o=>payOcc(o,o.amount,o.date>today?today:o.date));
+    occP.filter(o=>w.paid[o.key]==='n'&&o.date<today).forEach(o=>put('occ','x_'+o.key,{...(S.occ['x_'+o.key]||{}),notYet:now}));
+    const noSav=savL.filter(x=>w.sav[x.c.id]==='n');if(noSav.length){const base={...budOf(m).cats};noSav.forEach(x=>{base[x.c.id]=r2(Math.max(0,(+base[x.c.id]||0)-x.amount))});put('bud',m,{cats:base,at:now})}
+    const mm={...meta()};const A2=avail();const appCard=A2.ok?r2(A2.cardTot-(A2.card.find(x=>x.t.id==='cardfix')?.t.amount||0)):0;
+    if(w.card!=null){const d=r2(w.card-appCard);const cd=cardDay()||10,t=parseD(today);let u=new Date(t.getFullYear(),t.getMonth(),cd);if(dkey(u)<today)u=new Date(t.getFullYear(),t.getMonth()+1,cd);
+      if(Math.abs(d)>=1)mm.cardFix={amount:d,at:now,until:dkey(u)};else delete mm.cardFix}
+    const bank=r2((w.neg?-1:1)*Math.abs(w.bank??(A.ok?A.bank:0))),prev=mm.bank;
+    put('meta','main',{...mm,bank:{amount:bank,at:now+1},bankHist:prev?[...(mm.bankHist||[]),prev].slice(-24):(mm.bankHist||[])});
+    closeSheet();render();const A3=avail();toast(`סודר. פנוי באמת: ${A3.ok?fm(A3.free):'—'} · נשאר להוציא: ${fm(budModel(m).left)}`,'good',5200)})}
 function shBank(){const bk=meta().bank,bn=bankNow();
   $('#shIn').innerHTML=shellH('יתרת חשבון הבנק',`${amtH(bn!=null?Math.abs(bn):'','היתרה כפי שמופיעה באפליקציית הבנק')}
    <label class="sw"><span>החשבון ביתרת חובה (מינוס)</span><input type="checkbox" id="fNeg" ${bn!=null&&bn<0?'checked':''}></label>
