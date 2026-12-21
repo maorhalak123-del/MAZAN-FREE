@@ -932,6 +932,8 @@ function debitDate(t){if(t.chargeDate)return{date:t.chargeDate,est:false};const 
 function avail(){const bk=meta().bank;if(!bk||bk.amount==null||!bk.at)return{ok:false};
   const U=dkey(new Date(bk.at)),cur=mkey(),endCur=pEnd(cur),today=dkey();const um=pm(U);
   const after=t=>t.date>U||(t.date===U&&(t.createdAt||0)>bk.at);
+  const recAfter=t=>after(t)||(!t.recurId&&(!t.source||t.source==='manual')&&(t.createdAt||0)>bk.at);
+  const adjAfter=t=>!recAfter(t)&&t.adj?r2(t.adj.filter(a=>a.at>bk.at&&a.date<=today).reduce((x,a)=>x+(+a.d||0),0)):0;
   const charges=[],review=[];
   for(let m=um<=cur?um:cur;m<=cur;m=addM(m,1)){for(const o of occs('x',m)){if(o.status==='cancelled'||o.date>endCur)continue;
     if(o.status==='paid'){if(after(o.link))charges.push({o,amount:+o.link.amount||0,why:'paidAfter'});continue}
@@ -958,11 +960,12 @@ function avail(){const bk=meta().bank;if(!bk||bk.amount==null||!bk.at)return{ok:
   const card=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&isCredit(t)&&!savIds.has(t.catId)).map(t=>({t,...debitDate(t)})).filter(x=>x.date>U||(x.date===U&&(x.t.createdAt||0)>bk.at)).sort((a,b)=>a.date.localeCompare(b.date));
   const cardTot=r2(card.reduce((a,x)=>a+(+x.t.amount||0),0));
   // live balance: expenses (not credit card, not cash) and incomes recorded after the manual entry, up to today, move the balance automatically
-  const liveOutTx=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&!t.recurId&&!isCredit(t)&&t.method!=='מזומן'&&!savIds.has(t.catId)&&after(t)&&t.date<=today);
-  const liveInL=Object.values(S.inc).filter(i=>i&&i.date&&after(i)&&i.date<=today&&i.type!=='fund');
-  const liveOut=r2(liveOutTx.reduce((a,t)=>a+(+t.amount||0),0)),liveIn=r2(liveInL.reduce((a,i)=>a+(+i.amount||0),0)),
+  const bankTx=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&!t.recurId&&!isCredit(t)&&t.method!=='מזומן'&&!savIds.has(t.catId)&&t.date<=today);
+  const liveOutTx=bankTx.filter(recAfter),liveAdjTx=bankTx.filter(t=>adjAfter(t));
+  const liveInL=Object.values(S.inc).filter(i=>i&&i.date&&recAfter(i)&&i.date<=today&&i.type!=='fund');
+  const liveOut=r2(liveOutTx.reduce((a,t)=>a+(+t.amount||0),0)+liveAdjTx.reduce((a,t)=>a+adjAfter(t),0)),liveIn=r2(liveInL.reduce((a,i)=>a+(+i.amount||0),0)),
     liveFixT=r2(liveFix.reduce((a,c)=>a+c.amount,0)),liveSav=r2(sav.reduce((a,x)=>a+x.outLive,0));
-  const bank=r2(+bk.amount-liveOut-liveFixT-liveSav+liveIn),liveN=liveOutTx.length+liveInL.length+liveFix.length+sav.filter(x=>x.outLive).length;
+  const bank=r2(+bk.amount-liveOut-liveFixT-liveSav+liveIn),liveN=liveOutTx.length+liveAdjTx.length+liveInL.length+liveFix.length+sav.filter(x=>x.outLive).length;
   const otherOut=0,otherIn=0;
   const age=Math.floor((parseD(dkey())-parseD(U))/864e5);
   return{ok:true,bank,manual:+bk.amount,live:{out:liveOut,in:liveIn,fixed:liveFixT,sav:liveSav,n:liveN,tx:liveOutTx,inc:liveInL,fix:liveFix},at:bk.at,U,charges,chargesTot:r2(chargesTot),review,reviewTot:r2(review.reduce((a,c)=>a+c.amount,0)),sav,savTot:r2(savTot),
@@ -1025,7 +1028,9 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
   const avgD=K.today?K.variable/K.today:0;const F=funds(),fTot=F.reduce((a,f)=>a+fundBal(f),0);
   const recentAll=[...K.tx.map(t=>({k:'t',o:t})),...K.inc.map(i=>({k:'i',o:i}))].sort((a,b)=>b.o.date.localeCompare(a.o.date)||(b.o.createdAt||0)-(a.o.createdAt||0)).slice(0,6);
   const A=avail(),fc=isCur?forecastEOM():null,bAge=bk?Math.floor((Date.now()-bk.at)/864e5):0,old=bk&&bAge>=3;
-  const used=K.budget?K.spent/K.budget:0;
+  const M=budModel(m),HB=M.totB,HL=M.left,HS=M.actual,hst=stat(r2(HS+M.fPend),HB),hPerDay=isCur&&K.daysLeft?Math.max(0,HL)/K.daysLeft:0;
+  const savB=r2(K.rows.filter(r=>r.c.kind==='s').reduce((a,r)=>a+r.b,0)),savLeft=r2(K.rows.filter(r=>r.c.kind==='s').reduce((a,r)=>a+Math.max(0,r.b-r.u),0));
+  const used=HB?HS/HB:0;
   T.innerHTML=`
   <section class="hero2">
    <button class="h-bal" id="tBank" type="button" aria-label="עדכון יתרת חשבון הבנק">
@@ -1046,12 +1051,12 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
   </div>
   ${isCur&&A.ok&&A.review.length?`<button class="notice" type="button" data-why="free">${I('info')}<span>${A.review.length?`${A.review.length} חיובים קבועים שמועדם עבר לא סומנו כשולמו.`:'נרשמו תנועות אחרי עדכון היתרה.'} כדאי לעדכן כדי שהמספרים יהיו מדויקים.</span></button>`:''}
   <div class="card hm">
-   <div class="hm-top"><span class="hm-ic" aria-hidden="true">${I('wallet')}</span>${K.budget&&isCur&&K.left>0?`<span class="pd">${fm(K.perDay)} ליום · ${K.daysLeft} ימים</span>`:K.budget?`<span class="pill ${st}">${STXT[st]}</span>`:''}</div>
+   <div class="hm-top"><span class="hm-ic" aria-hidden="true">${I('wallet')}</span>${HB&&isCur&&HL>0?`<span class="pd">${fm(hPerDay)} ליום · ${K.daysLeft} ימים</span>`:HB?`<span class="pill ${hst}">${STXT[hst]}</span>`:''}</div>
    <div class="eyebrow" style="margin-top:8px">${isCur?'התקציב החודש':'התקציב ב'+mlab(m)}${plab(m)?' · '+plab(m):''}</div>
-   ${K.budget?`<h2 class="hm-h"><b class="num ${K.left<0?'r':''}">${fm(Math.abs(K.left))}</b> ${K.left>=0?(isCur?'נשאר להוציא':'נשאר בתקציב'):'מעל התקציב'}${isCur?` <button class="qbtn" type="button" data-why="bud" aria-label="איך זה מחושב">?</button>`:''}</h2>
-   <div style="margin-top:12px" role="img" aria-label="ניצול ${Math.round(used*100)} אחוז מהתקציב">${bar(used,st,K.planned/K.budget)}</div>
-   <div class="hm-lab"><span><b class="num">${fm(K.spent)}</b> הוצאו <span class="tg act">בפועל</span></span><span><b class="num">${fm(K.budget)}</b> בתקציב</span></div>
-   ${K.planned||K.saved?`<p class="tiny mute" style="margin:4px 0 0">${K.planned?`החלק המקווקו: ${fm(K.planned)} קבועים שעוד לא ירדו ושמורים מהתקציב.`:''}${K.saved?` כולל ${fm(K.saved)} שהועברו לחיסכון.`:''}</p>`:''}`
+   ${HB?`<h2 class="hm-h"><b class="num ${HL<0?'r':''}">${fm(Math.abs(HL))}</b> ${HL>=0?(isCur?'נשאר להוציא':'נשאר בתקציב'):'מעל התקציב'}${isCur?` <button class="qbtn" type="button" data-why="bud" aria-label="איך זה מחושב">?</button>`:''}</h2>
+   <div style="margin-top:12px" role="img" aria-label="ניצול ${Math.round(used*100)} אחוז מהתקציב">${bar(used,hst,M.fPend/HB)}</div>
+   <div class="hm-lab"><span><b class="num">${fm(HS)}</b> הוצאו <span class="tg act">בפועל</span></span><span><b class="num">${fm(HB)}</b> בתקציב</span></div>
+   ${M.fPend||savB?`<p class="tiny mute" style="margin:4px 0 0">${M.fPend?`החלק המקווקו: ${fm(M.fPend)} קבועים שעוד לא ירדו ושמורים מהתקציב.`:''}${savB?` לא כולל חיסכון: ${fm(savB)} בתקציב${savLeft?`, מתוכם ${fm(savLeft)} עוד לא הופקדו`:''}.`:''}</p>`:''}`
    :`<h2 class="hm-h">עוד לא הוגדר תקציב</h2><p class="small mute" style="margin:6px 0 12px">קבע סכום לכל קטגוריה, ונראה לך כמה אפשר להוציא בכל יום.</p><button class="btn pri sm" data-go="bud" type="button">הגדרת תקציב</button>`}
   </div>
   ${isCur&&READY?alertsCard():''}
@@ -1062,7 +1067,7 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
   ${isCur?availCard():''}
   <div class="tiles">
     ${tile('🧾','הוצאתי עד עכשיו',`<b class="num x">${fm(K.expReal)}</b>`,K.saved?`בלי ${fm(K.saved)} שהועברו לחיסכון`:K.budget?Math.round(K.spent/K.budget*100)+'% מהתקציב':'עסקאות שנרשמו','t-o')}
-    ${tile('✅','נשאר להוציא',`<b class="num ${K.budget&&K.left<0?'r':'g'}">${K.budget?fm(K.left):'—'}</b>`,K.budget?'תקציב פחות הוצאות והתחייבויות':'לא הוגדר תקציב','t-g')}
+    ${tile('✅','נשאר להוציא',`<b class="num ${HB&&HL<0?'r':'g'}">${HB?fm(HL):'—'}</b>`,HB?'כמו ״יתרת תקציב״ במסך התקציב':'לא הוגדר תקציב','t-g')}
     ${tile('💼','הכנסות החודש',`<b class="num g">${fm(K.income)}</b>`,K.incPlanned?`צפוי להיכנס עוד ${fm(K.incPlanned)}`:K.inc.length?'כל ההכנסות התקבלו':'הקש להזנת הכנסה','t-g','tInc')}
     ${tile('📅','הוצאות קבועות',`<b class="num">${fm(K.fixedTotal)}</b>`,K.fixedTotal?`שולם ${fm(K.fixedPaid)} · מתוכנן ${fm(K.planned)}`:'הקש להגדרה','t-p','tFix')}
     ${tile('🛍️','הוצאות משתנות',`<b class="num">${fm(K.variable)}</b>`,'כל מה שאינו קבוע או חיסכון','t-y')}
@@ -2135,7 +2140,8 @@ function recon(){const bk=meta().bank;if(!bk||bk.amount==null)return{ok:false};c
   for(const t of Object.values(S.tx)){if(!t||!t.date||!counted(t))continue;
     if(isCredit(t)){const d=debitDate(t);if(d.date>P&&d.date<=N)outs.push({k:'card',label:'אשראי: '+(t.desc||catOf(t.catId)?.name||'עסקה'),amount:+t.amount,date:d.date,est:d.est});continue}
     if(t.method==='מזומן')continue;
-    if(inWin(t.date,t.createdAt))outs.push({k:t.recurId?'fixed':'tx',label:t.desc||catOf(t.catId)?.name||'הוצאה',amount:+t.amount,date:t.date})}
+    if(inWin(t.date,t.createdAt))outs.push({k:t.recurId?'fixed':'tx',label:t.desc||catOf(t.catId)?.name||'הוצאה',amount:+t.amount,date:t.date});
+    else if(t.adj){const d=r2(t.adj.filter(a=>a.at>p.at&&a.at<=bk.at).reduce((x,a)=>x+(+a.d||0),0));if(d)outs.push({k:'tx',label:(catOf(t.catId)?.name||'הוצאה')+': עדכון ״הוצאתי״',amount:d,date:N})}}
   for(const i of Object.values(S.inc))if(i&&i.date&&inWin(i.date,i.createdAt))ins.push({label:i.desc||'הכנסה',amount:+i.amount,date:i.date});
   for(const v of Object.values(S.moves))if(v&&!v.txId&&!v.incId&&inWin(String(v.date),0))(v.amount>0?outs:ins).push({k:'move',label:(v.amount>0?'הפקדה ל':'משיכה מ')+(S.funds[v.fundId]?.name||'קופה'),amount:Math.abs(+v.amount),date:v.date});
   const outT=r2(sum(outs)),inT=r2(sum(ins)),expected=r2(+p.amount-outT+inT),gap=r2(+bk.amount-expected);
@@ -2397,7 +2403,7 @@ function whyData(k){const A=avail(),st=finStats(),E=eomParts(),N=netWorth(),fc=f
    case'free':return{t:'פנוי באמת',v:A.ok?A.free:null,lines:A.ok?[L('יתרת עו״ש',A.bank),L('חיובים קבועים צפויים',-A.chargesTot,'x'),L('אשראי שטרם ירד',-A.cardTot,'x'),L('הקצאות חיסכון שטרם יצאו',-A.savTot,'x')]:[],src:'הכסף שבאמת אפשר להשתמש בו היום, אחרי כל מה שכבר מחויב. לא כולל הכנסות שעוד לא נכנסו.'};
    case'inc':return{t:'הכנסות צפויות עד סוף החודש',v:E.incLeft,lines:K.oi.filter(o=>o.status==='planned').map(o=>L(o.it.name+' · '+o.date.split('-').reverse().join('.')+' · '+CERT[incCert(o.it)],o.amount,'g')),src:'הכנסות קבועות שעוד לא סומנו כהתקבלו. הן לא נכללות ביתרה הפנויה עד שהן נכנסות.'};
    case'exp':return{t:'הוצאות צפויות עד סוף החודש',v:r2(E.fixLeft+E.flexLeft),lines:[L('חיובים קבועים שעוד לא שולמו',-E.fixLeft,'x'),L('תקציב משתנה שנותר (אם ינוצל כולו)',-E.flexLeft,'x')],src:'הוצאות קבועות לפי הלוח, ועוד מה שנשאר בתקציב של הקטגוריות. זו הערכה עליונה: אם תוציא פחות, יישאר יותר.'};
-   case'bud':return{t:'נשאר בתקציב',v:K.budget?K.left:null,lines:[L('תקציב החודש',K.budget),L('הוצאות שנרשמו',-K.spent,'x'),L('חיובים קבועים מתוכננים',-K.planned,'x')],src:'כמה עוד מותר להוציא לפי התקציב שקבעת. זה לא כסף בבנק, אלא מסגרת.'};
+   case'bud':{const M=budModel(mkey()),sv=r2(K.rows.filter(r=>r.c.kind==='s').reduce((a,r)=>a+r.b,0));return{t:'נשאר להוציא',v:M.totB?M.left:null,lines:[L('תקציב משתנות',M.vB),L('הוצאתי במשתנות',-M.vS,'x'),...(M.fPlan?[L('קבועות מתוכננות',M.fPlan),L('קבועות ששולמו',-M.fPaid,'x')]:[]),...(M.fPend?[L('קבועות שעוד לא ירדו',-M.fPend,'x')]:[])],src:'אותו מספר כמו ״יתרת תקציב״ במסך התקציב: כמה עוד מותר להוציא לפי התקציב שקבעת.'+(sv?' החיסכון ('+fm(sv)+') לא נכלל, כי זה כסף שמפרישים ולא מוציאים.':'')+' זו מסגרת, לא כסף בבנק. הכסף בבנק מופיע למעלה.'}}
    case'debt':return{t:'חובות והתחייבויות',v:st.debt,lines:[...activeLoans().map(l=>L(l.name+(l.balanceAt?' · עודכן '+l.balanceAt.split('-').reverse().join('.'):''),-(+l.balance),'x')),L('החזרים חודשיים',st.loanPay),L('כל ההוצאות הקבועות בחודש',st.fixedMonthly)],src:'יתרות ההלוואות כפי שהזנת. כדאי לעדכן לפי דוח מהבנק, כי החישוב כאן לא יודע על שינויי ריבית.'};
    case'sav':return{t:'סך החיסכון',v:st.fundsTot,lines:funds().map(f=>L(f.name,fundBal(f),'g')),src:'יתרת הקופות: יתרת פתיחה ועוד הפקדות פחות משיכות. העברה לקופה היא לא הוצאה, והיא לא משנה את השווי הנקי.'};
    case'eom':return{t:'פנוי בסוף החודש',v:fc.ok?fc.value:null,lines:fc.ok?[L('פנוי באמת עכשיו',fc.free),L('הכנסות צפויות',fc.incLeft,'g'),L('תקציב משתנה שנותר',-fc.flexLeft,'x'),...(fc.otherOut?[L('הוצאות אחרי עדכון היתרה',-fc.otherOut,'x')]:[]),...(fc.otherIn?[L('הכנסות אחרי עדכון היתרה',fc.otherIn,'g')]:[])]:[],src:'אם תנצל את כל התקציב שנשאר ותקבל את כל ההכנסות הצפויות. לתמונה יומית ראה ״תזרים״.'};
@@ -2553,7 +2559,7 @@ function shCat(){const c=SH.id?S.cats[SH.id]:null,m=S.ui.month,cur=+budOf(m).cat
     let spN=null;if(c&&$('#fSpent')){const v=String($('#fSpent').value||'').trim();spN=v===''?0:pnum(v);if(spN==null||spN<0)return fail('סכום ההוצאה לא תקין');spN=r2(spN);if(spN<others)return fail(`כבר רשומות בקטגוריה הוצאות של ${fm(others)}. כתוב סכום של לפחות ${fm(others)}, או מחק אותן ברשימת התנועות`)}
     const id=c?.id||uid();put('cats',id,{...(c||{}),id,name,icon:cv('icon')||'',color:cv('color')||col,kind:cv('kind')==='s'?'s':'x',fixed:cv('kind')==='f',order:c?.order??Math.max(-1,...cats(true).map(x=>x.order??0))+1,archived:c?.archived||false});
     const nb=r2(b||0);if(isNew?nb>0:nb!==cur){const base={...budOf(m).cats};base[id]=nb;put('bud',m,{cats:base,at:Date.now()})}
-    if(spN!=null&&spN!==spent0){const a=r2(spN-others),now=Date.now(),td=dkey(),ps=pStart(m),d=td>=ps&&pm(td)===m?td:ps;if(a<=0){if(S.tx[MID])put('tx',MID,null)}else put('tx',MID,{...(S.tx[MID]||{createdAt:now}),id:MID,date:S.tx[MID]?.date||d,amount:a,catId:id,icon:'',desc:'הוצאות שרשמתי ידנית',note:'',method:'',source:'manual',status:'ok',updatedAt:now})}
+    if(spN!=null&&spN!==spent0){const a=r2(spN-others),now=Date.now(),td=dkey(),ps=pStart(m),d=td>=ps&&pm(td)===m?td:ps;if(a<=0){if(S.tx[MID])put('tx',MID,null)}else put('tx',MID,{...(S.tx[MID]||{createdAt:now}),adj:S.tx[MID]?[...(S.tx[MID].adj||[]),{at:now,d:r2(a-(+S.tx[MID].amount||0)),date:td}].slice(-60):[],id:MID,date:S.tx[MID]?.date||d,amount:a,catId:id,icon:'',desc:'הוצאות שרשמתי ידנית',note:'',method:'',source:'manual',status:'ok',updatedAt:now})}
     closeSheet();render();toast(isNew?'הקטגוריה נוספה':'נשמר','good')},
    ()=>{if(used){put('cats',c.id,{...c,archived:true})}else{put('cats',c.id,null)}
     const base={...budOf(m).cats};if(c.id in base){delete base[c.id];put('bud',m,{cats:base,at:Date.now()})}
