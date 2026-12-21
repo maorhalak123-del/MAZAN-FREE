@@ -930,12 +930,14 @@ const cardDay=()=>{const d=+meta().cardDay;return d>=1&&d<=28?d:null};
 function isCredit(t){if(!t||t.recurId)return false;if(t.source==='import')return t.origin!=='bank'&&!t.bankDate;return CREDIT_M.includes(t.method)}
 function debitDate(t){if(t.chargeDate)return{date:t.chargeDate,est:false};const d=parseD(t.date),cd=cardDay()||10;return{date:dkey(new Date(d.getFullYear(),d.getMonth()+1,cd)),est:true}}
 function avail(){const bk=meta().bank;if(!bk||bk.amount==null||!bk.at)return{ok:false};
-  const U=dkey(new Date(bk.at)),cur=mkey(),endCur=pEnd(cur);const um=pm(U);
+  const U=dkey(new Date(bk.at)),cur=mkey(),endCur=pEnd(cur),today=dkey();const um=pm(U);
   const after=t=>t.date>U||(t.date===U&&(t.createdAt||0)>bk.at);
   const charges=[],review=[];
   for(let m=um<=cur?um:cur;m<=cur;m=addM(m,1)){for(const o of occs('x',m)){if(o.status==='cancelled'||o.date>endCur)continue;
     if(o.status==='paid'){if(after(o.link))charges.push({o,amount:+o.link.amount||0,why:'paidAfter'});continue}
     if(o.date>=U)charges.push({o,amount:+o.amount||0,why:'planned'});else review.push({o,amount:+o.amount||0})}}
+  // live balance: a fixed charge marked paid after the manual entry (not in cash) already came off the bank -> deducted from the balance, not listed as a future charge
+  const liveFix=[];for(let i=charges.length-1;i>=0;i--){const c=charges[i];if(c.why==='paidAfter'&&c.o.link.date<=today&&c.o.link.method!=='מזומן'){liveFix.unshift(c);charges.splice(i,1)}}
   const chargesTot=charges.reduce((a,c)=>a+c.amount,0);
   // savings allocation for the current month
   const B=budOf(cur).cats,txs=txIn(cur).filter(counted),sav=[];
@@ -946,20 +948,28 @@ function avail(){const bk=meta().bank;if(!bk||bk.amount==null||!bk.at)return{ok:
     const fixedPaidBefore=txs.filter(t=>t.catId===c.id&&t.recurId&&!after(t)).reduce((a,t)=>a+(+t.amount||0),0);
     const outBefore=outs.filter(x=>!after(x)).reduce((a,x)=>a+x.amount,0)+fixedPaidBefore;
     const outAfter=outs.filter(x=>after(x)).reduce((a,x)=>a+x.amount,0);
-    const fixedHere=charges.filter(x=>x.o.it.catId===c.id&&pm(x.o.date)===cur).reduce((a,x)=>a+x.amount,0);
-    const remaining=Math.max(0,b-outBefore-fixedHere),amt=Math.max(remaining,outAfter);
-    if(b||outAfter||fixedHere)sav.push({c,b,outBefore,outAfter,fixedHere,amount:r2(amt)})}
+    const fixedHere=[...charges,...liveFix].filter(x=>x.o.it.catId===c.id&&pm(x.o.date)===cur).reduce((a,x)=>a+x.amount,0);
+    const outLive=outs.filter(x=>after(x)&&x.date<=today).reduce((a,x)=>a+x.amount,0),outFut=outAfter-outLive;
+    const remaining=Math.max(0,b-outBefore-fixedHere),amt=Math.max(remaining-outLive,outFut,0);
+    if(b||outAfter||fixedHere)sav.push({c,b,outBefore,outAfter,outLive,fixedHere,amount:r2(amt)})}
   const savTot=sav.reduce((a,s)=>a+s.amount,0);
   // not guessed: activity after the snapshot that the user should reflect by updating the balance
   const savIds=new Set(cats(true).filter(c=>c.kind==='s').map(c=>c.id));
   const card=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&isCredit(t)&&!savIds.has(t.catId)).map(t=>({t,...debitDate(t)})).filter(x=>x.date>U||(x.date===U&&(x.t.createdAt||0)>bk.at)).sort((a,b)=>a.date.localeCompare(b.date));
   const cardTot=r2(card.reduce((a,x)=>a+(+x.t.amount||0),0));
-  const otherOut=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&!t.recurId&&!isCredit(t)&&!savIds.has(t.catId)&&after(t)&&t.date<=dkey()).reduce((a,t)=>a+(+t.amount||0),0);
-  const otherIn=Object.values(S.inc).filter(i=>i&&i.date&&after(i)&&i.date<=dkey()&&i.type!=='fund').reduce((a,i)=>a+(+i.amount||0),0);
+  // live balance: expenses (not credit card, not cash) and incomes recorded after the manual entry, up to today, move the balance automatically
+  const liveOutTx=Object.values(S.tx).filter(t=>t&&t.date&&counted(t)&&!t.recurId&&!isCredit(t)&&t.method!=='מזומן'&&!savIds.has(t.catId)&&after(t)&&t.date<=today);
+  const liveInL=Object.values(S.inc).filter(i=>i&&i.date&&after(i)&&i.date<=today&&i.type!=='fund');
+  const liveOut=r2(liveOutTx.reduce((a,t)=>a+(+t.amount||0),0)),liveIn=r2(liveInL.reduce((a,i)=>a+(+i.amount||0),0)),
+    liveFixT=r2(liveFix.reduce((a,c)=>a+c.amount,0)),liveSav=r2(sav.reduce((a,x)=>a+x.outLive,0));
+  const bank=r2(+bk.amount-liveOut-liveFixT-liveSav+liveIn),liveN=liveOutTx.length+liveInL.length+liveFix.length+sav.filter(x=>x.outLive).length;
+  const otherOut=0,otherIn=0;
   const age=Math.floor((parseD(dkey())-parseD(U))/864e5);
-  return{ok:true,bank:+bk.amount,at:bk.at,U,charges,chargesTot:r2(chargesTot),review,reviewTot:r2(review.reduce((a,c)=>a+c.amount,0)),sav,savTot:r2(savTot),
-    card,cardTot,cardEst:card.some(x=>x.est),free:r2(+bk.amount-chargesTot-savTot-cardTot),otherOut:r2(otherOut),otherIn:r2(otherIn),age,prevMonth:um<cur}}
+  return{ok:true,bank,manual:+bk.amount,live:{out:liveOut,in:liveIn,fixed:liveFixT,sav:liveSav,n:liveN,tx:liveOutTx,inc:liveInL,fix:liveFix},at:bk.at,U,charges,chargesTot:r2(chargesTot),review,reviewTot:r2(review.reduce((a,c)=>a+c.amount,0)),sav,savTot:r2(savTot),
+    card,cardTot,cardEst:card.some(x=>x.est),free:r2(bank-chargesTot-savTot-cardTot),otherOut:r2(otherOut),otherIn:r2(otherIn),age,prevMonth:um<cur}}
 
+const bankNow=()=>{const A=avail();if(A.ok)return A.bank;const bk=meta().bank;return bk&&bk.amount!=null?+bk.amount:null};
+const liveTxt=A=>A&&A.ok&&A.live.n?(A.live.n===1?'כולל תנועה אחת שנרשמה מאז':'כולל '+A.live.n+' תנועות שנרשמו מאז'):'';
 function availCard(){const A=avail();
   if(!A.ok)return `<div class="card av"><div class="av-h"><span class="av-ic">💡</span><div><div class="eyebrow">כמה כסף באמת זמין לי?</div><h2>חסר נתון אחד</h2></div></div>
    <p class="small" style="margin:0 0 14px;color:var(--ink2)">כדי לחשב כמה כסף באמת פנוי, צריך את יתרת העו״ש הנוכחית שלך. בלי היתרה לא נציג סכום, כדי לא להטעות.</p>
@@ -973,13 +983,13 @@ function availCard(){const A=avail();
    <p class="av-sub">${neg?'החיובים וההקצאות גבוהים מהיתרה בחשבון. ':''}חישוב לפי היתרה שהזנת ${ago(A.at)}. זו לא יתרה מאומתת מהבנק.</p>
    ${segs.length?`<div class="av-bar" aria-hidden="true">${segs.map(([w,c])=>w>0?`<i style="width:${Math.min(100,w*100)}%;background:${c}"></i>`:'').join('')}</div>`:''}
    <details class="avd" open><summary>איך זה מחושב</summary><div class="av-rows">
-    <button class="av-r" id="avBank"><span class="k" style="background:var(--bluel)">🏦</span><span class="t"><b>יתרת עו״ש</b><span>עודכנה ${ago(A.at)}</span></span><b class="num">${fm(A.bank)}</b></button>
+    <button class="av-r" id="avBank"><span class="k" style="background:var(--bluel)">🏦</span><span class="t"><b>יתרת עו״ש</b><span>עודכנה ${ago(A.at)}${A.live.n?' · '+liveTxt(A):''}</span></span><b class="num">${fm(A.bank)}</b></button>
     <button class="av-r" id="avCh"><span class="k" style="background:var(--orgl)">📅</span><span class="t"><b>חיובים עתידיים</b><span>${A.charges.length?(A.charges.length===1?'חיוב קבוע אחד':A.charges.length+' חיובים קבועים')+' שעוד לא ירדו · לפירוט':'אין חיובים קבועים שממתינים'}</span></span><b class="num x">${A.chargesTot?'−'+fm(A.chargesTot):fm(0)}</b><svg class="ic chev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
     ${A.cardTot||cardDay()?`<button class="av-r" id="avCc"><span class="k" style="background:#fff1eb">💳</span><span class="t"><b>אשראי שטרם ירד מהבנק</b><span>${A.card.length?A.card.length+' עסקאות'+(A.cardEst?' · מועד חיוב משוער':'')+' · לפירוט':'אין עסקאות אשראי פתוחות'}</span></span><b class="num x">${A.cardTot?'−'+fm(A.cardTot):fm(0)}</b><svg class="ic chev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>`:''}
     <button class="av-r" id="avSv"><span class="k" style="background:var(--teall)">🐷</span><span class="t"><b>הקצאות חיסכון שטרם ירדו</b><span>${A.sav.length?'לפי תקציב החיסכון של החודש':'לא הוגדר תקציב חיסכון'}</span></span><b class="num b">${A.savTot?'−'+fm(A.savTot):fm(0)}</b><svg class="ic chev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
    </div></details>
    ${A.review.length?`<div class="av-n o">${A.review.length===1?'חיוב קבוע אחד':'יש '+A.review.length+' חיובים קבועים'} (${fm(A.reviewTot)}) ${A.review.length===1?'שמועדו עבר לפני עדכון היתרה לא סומן כשולם, ולכן לא הופחת.':'שמועדם עבר לפני עדכון היתרה לא סומנו כשולמו, ולכן לא הופחתו.'} <button class="link" id="avRv" style="min-height:0;padding:0">לבדיקה</button></div>`:''}
-   ${A.otherOut||A.otherIn?`<div class="av-n">מאז עדכון היתרה נרשמו ${A.otherOut?'הוצאות של '+fm(A.otherOut):''}${A.otherOut&&A.otherIn?' והכנסות של ':A.otherIn?'הכנסות של ':''}${A.otherIn?fm(A.otherIn):''} שעוד לא משתקפות ביתרה. כדי לראות תמונה מדויקת, עדכן את יתרת העו״ש.</div>`:stale?`<div class="av-n">היתרה עודכנה לפני ${A.age} ימים. כדאי לעדכן אותה כדי שהחישוב יהיה מדויק.</div>`:''}
+   ${stale?`<div class="av-n">היתרה עודכנה לפני ${A.age} ימים. כדאי לעדכן אותה כדי שהחישוב יהיה מדויק.</div>`:''}
   </div>`}
 function bindAvail(){$('#avBank')?.addEventListener('click',()=>openSheet('bank'));
   ['avCh','avSv','avRv','avCc'].forEach(id=>$('#'+id)?.addEventListener('click',()=>openSheet('avail',null,{focus:id})))}
@@ -1020,8 +1030,8 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
   <section class="hero2">
    <button class="h-bal" id="tBank" type="button" aria-label="עדכון יתרת חשבון הבנק">
     <span class="h-lab">יתרת חשבון הבנק<span class="h-chip">${I('edit')}${bk?'עדכון':'הזנה'}</span></span>
-    ${bk?`<b class="num h-amt">${fm(bk.amount)}</b>`:`<b class="h-amt empty">הקש כדי להזין יתרה</b>`}
-    <span class="h-sub">${bk?(old?`<span class="stale">⚠ עודכן לפני ${bAge} ימים. הקש לעדכון</span>`:'עודכן '+ago(bk.at)+' · הזנה ידנית, לא מהבנק'):'נשמרת רק כשאתה מזין אותה'}</span>
+    ${bk?`<b class="num h-amt">${fm(bankNow())}</b>`:`<b class="h-amt empty">הקש כדי להזין יתרה</b>`}
+    <span class="h-sub">${bk?(old?`<span class="stale">⚠ עודכן לפני ${bAge} ימים. הקש לעדכון</span>`:(A.ok&&A.live.n?'עודכן ידנית '+ago(bk.at)+' · '+liveTxt(A):'עודכן '+ago(bk.at)+' · הזנה ידנית, לא מהבנק')):'נשמרת רק כשאתה מזין אותה'}</span>
    </button>
    ${isCur?`<div class="h-stats">
     <button class="h-st" type="button" ${A.ok?'data-why="free"':'id="hNoBank"'}><span class="hs-l">פנוי באמת</span><b class="num ${A.ok&&A.free<0?'neg':''}">${A.ok?fm(A.free):'—'}</b><span class="hs-s">${A.ok?'אחרי חיובים, אשראי וחיסכון':'צריך יתרת עו״ש'}</span></button>
@@ -1034,7 +1044,7 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
    <button type="button" id="hS"><span style="background:var(--bluel);color:var(--blue)">${I('swap')}</span>הפקדה</button>
    <button type="button" data-go="imp"><span style="background:var(--purplel);color:var(--purple)">${I('import')}</span>ייבוא</button>
   </div>
-  ${isCur&&A.ok&&(A.review.length||A.otherOut||A.otherIn)?`<button class="notice" type="button" data-why="free">${I('info')}<span>${A.review.length?`${A.review.length} חיובים קבועים שמועדם עבר לא סומנו כשולמו.`:'נרשמו תנועות אחרי עדכון היתרה.'} כדאי לעדכן כדי שהמספרים יהיו מדויקים.</span></button>`:''}
+  ${isCur&&A.ok&&A.review.length?`<button class="notice" type="button" data-why="free">${I('info')}<span>${A.review.length?`${A.review.length} חיובים קבועים שמועדם עבר לא סומנו כשולמו.`:'נרשמו תנועות אחרי עדכון היתרה.'} כדאי לעדכן כדי שהמספרים יהיו מדויקים.</span></button>`:''}
   <div class="card hm">
    <div class="hm-top"><span class="hm-ic" aria-hidden="true">${I('wallet')}</span>${K.budget&&isCur&&K.left>0?`<span class="pd">${fm(K.perDay)} ליום · ${K.daysLeft} ימים</span>`:K.budget?`<span class="pill ${st}">${STXT[st]}</span>`:''}</div>
    <div class="eyebrow" style="margin-top:8px">${isCur?'התקציב החודש':'התקציב ב'+mlab(m)}${plab(m)?' · '+plab(m):''}</div>
@@ -1067,7 +1077,7 @@ function rHome(){const T=$('#t-home'),m=S.ui.month,K=calc(m),isCur=m===mkey(),bk
   <div class="card"><div class="eyebrow">התקדמות החודש</div><h2>${!K.budget?'הוצאות מצטברות':K.st==='red'?'מעל התקציב':!isCur?'סיכום החודש':K.pace>=0?'בתוך הקצב המתוכנן':'מעל הקצב המתוכנן'}</h2>${progChart(K)}
    ${isCur&&K.budget?`<p class="note">עד היום הוצאת ${fm(K.spent)}. לפי הקצב המתוכנן (קבועות במלואן ועוד חלק יחסי מהשאר) היית אמור להגיע לכ-${fm(expAt(K,K.elapsed))}.</p>`:''}</div>
   <div class="card"><div class="eyebrow">מפת הכסף</div><h2>כל סכום בנפרד</h2><div class="mm">
-   ${[['🏦','#2f6bff','בחשבון הבנק עכשיו',bk?'לפי העדכון האחרון שלך':'לא הוזן',bk?bk.amount:null],
+   ${[['🏦','#2f6bff','בחשבון הבנק עכשיו',bk?'לפי העדכון האחרון שלך והתנועות שנרשמו מאז':'לא הוזן',bk?bankNow():null],
      ['🧾','#fb7a4a','כבר הוצאתי החודש','עסקאות שנרשמו בפועל, בלי העברות לחיסכון',K.expReal],
      ['📅','#f79009','מתוכנן לצאת','הוצאות קבועות שעוד לא ירדו',K.planned],
      ['🐷','#0fb5ae','מיועד לחיסכון',K.savePlanned?`הופקד ${fm(K.saved)} · מתוכנן ${fm(K.savePlanned)}`:'הפקדות החודש',K.saved+K.savePlanned],
@@ -1328,7 +1338,7 @@ function rRep(){const T=$('#t-rep'),span=S.ui.rspan,end=S.ui.month;const ms=[];f
 function rSet(){const T=$('#t-set'),bk=meta().bank,al=alerts();
   const n={tx:Object.keys(S.tx).length,inc:Object.keys(S.inc).length,r:Object.keys(S.rexp).length+Object.keys(S.rinc).length};
   T.innerHTML=`<div class="card"><div class="eyebrow">חשבון</div><h2>יתרה והתראות</h2>
-   <div class="srow"><span>יתרת חשבון הבנק<br><span class="tiny mute">${bk?'עודכן '+ago(bk.at):'לא הוזנה'}</span></span><span class="row">${bk?money(bk.amount):''}<button class="btn sm" id="sBank">עדכון</button></span></div>
+   <div class="srow"><span>יתרת חשבון הבנק<br><span class="tiny mute">${bk?'עודכן '+ago(bk.at):'לא הוזנה'}</span></span><span class="row">${bk?money(bankNow()):''}<button class="btn sm" id="sBank">עדכון</button></span></div>
    <div class="srow" style="display:grid;gap:8px"><span>התראה כשמגיעים לאחוזים האלה מהתקציב<br><span class="tiny mute">אפשר לבחור כמה. האחוז הנמוך ביותר מתחת ל-100 קובע מתי מוצג ״מתקרב לחריגה״.</span></span><div class="chips">${ALERT_OPTS.map(v=>`<button class="chip ${al.includes(v)?'on':''}" data-al="${v}" aria-pressed="${al.includes(v)}">${v}%</button>`).join('')}</div></div>
    <div class="srow"><span>החודש התקציבי מתחיל ב-<br><span class="tiny mute">${CYC()===1?'כרגע החודש נספר מה-1 עד סוף החודש':'כרגע החודש נספר מה-'+CYC()+' עד ה-'+(CYC()-1)+' בחודש הבא, למשל '+plab(mkey())}. מתאים למי שהמשכורת נכנסת באמצע החודש.</span></span><select class="inp sm" id="sCyc" style="width:auto" aria-label="יום תחילת החודש התקציבי">${Array.from({length:28},(_,i)=>i+1).map(d=>`<option value="${d}" ${CYC()===d?'selected':''}>${d===1?'1 (חודש רגיל)':d+' בחודש'}</option>`).join('')}</select></div>
    <div class="srow"><span>יום החיוב של כרטיס האשראי<br><span class="tiny mute">${cardDay()?'עסקאות אשראי מופחתות מהיתרה הפנויה עד ה-'+cardDay()+' בחודש שאחריהן':'לא הוגדר. עד שתגדיר, מניחים 10 בחודש ומסמנים כמשוער'}</span></span><select class="inp sm" id="sCard" style="width:auto" aria-label="יום החיוב"><option value="">לא הוגדר</option>${[1,2,5,10,15,20,25,28].map(d=>`<option value="${d}" ${cardDay()===d?'selected':''}>${d} בחודש</option>`).join('')}</select></div>
@@ -1484,7 +1494,7 @@ function finStats(){const ms=histMonths(3),cs=cats(true),sIds=new Set(cs.filter(
   const debt=activeLoans().reduce((a,l)=>a+(+l.balance||0),0),loanPay=activeLoans().reduce((a,l)=>a+(+l.payment||0),0);
   const F=funds(),fundsTot=F.reduce((a,f)=>a+fundBal(f),0),bk=meta().bank;
   return{months:D,avgInc,avgExp,avgVar,savRate:avgInc?(avgInc-avgExp)/avgInc:null,incCV:cv,varSD:vsd,fixedMonthly:r2(fixedMonthly),debt:r2(debt),loanPay:r2(loanPay),
-    fundsTot:r2(fundsTot),liquid:bk?r2(+bk.amount+fundsTot):null,bank:bk?+bk.amount:null}}
+    fundsTot:r2(fundsTot),liquid:bk?r2(bankNow()+fundsTot):null,bank:bk?bankNow():null}}
 function efFund(){const F=funds();return F.find(f=>f.ef)||F.find(f=>/כרית|חירום|ביטחון/.test(f.name))||null}
 function forecastEOM(){const m=mkey(),K=calc(m),A=avail();
   const flexLeft=K.rows.filter(r=>r.c.kind!=='s').reduce((a,r)=>a+Math.max(0,r.b-r.u),0);
@@ -1887,7 +1897,7 @@ async function serverSample(input,{tools,signal}){const defs=tools.map(t=>({name
 /* data minimization: the advisor gets a summary by default, and asks for each extra section by name. Never sent: ids, timestamps, file names, reference numbers, lenders, card data (not stored at all). */
 const SNAP_SECTIONS=['summary','categories','fixed','loans','goals','history','cash_flow','net_worth','memory','decisions','spending'];
 function snapshotData(sections){const want=new Set(Array.isArray(sections)&&sections.length?sections:['summary']);want.add('summary');const r=x=>x==null?null:r2(x);const m=mkey(),K=calc(m),A=avail(),st=finStats(),fc=forecastEOM(),si=surplusInfo(),P=aiPref();const o={today:dkey(),currency:'ILS',month:m,budget_month:{starts:pStart(m),ends:pEnd(m),note:CYC()===1?'calendar month':'the user manages the budget from day '+CYC()+' to day '+(CYC()-1)+' of the next month; all "this month" figures use this period'},sections_included:[...want].filter(x=>SNAP_SECTIONS.includes(x))};
-  o.bank=meta().bank?{balance:+meta().bank.amount,updated:dkey(new Date(meta().bank.at)),source:'entered manually by the user, not verified'}:null;
+  o.bank=meta().bank?{balance:bankNow(),last_manual_entry:+meta().bank.amount,updated:dkey(new Date(meta().bank.at)),source:'last manual entry by the user, adjusted automatically for non-cash, non-credit-card expenses and incomes recorded since; not verified with the bank'}:null;
   o.available_now=A.ok?{free:A.free,future_fixed_charges:A.chargesTot,credit_card_not_yet_debited:A.cardTot,savings_allocations_not_out:A.savTot,unmarked_past_charges:A.reviewTot,recorded_after_balance_update:{expenses:A.otherOut,incomes:A.otherIn}}:'no bank balance entered';
   o.fixed_expenses_this_month=K.ox.filter(x=>x.status!=='cancelled').map(x=>({name:x.it.name,date:x.date,planned:r(+x.plan||0),status:x.status,actual:x.status==='paid'?r(x.amount):null}));
   o.this_month={income_received:r(K.income),income_expected_more:r(K.incPlanned),budget_total:r(K.budget),real_expenses_excl_savings:r(K.expReal),savings_transfers:r(K.saved),fixed_planned_not_paid:r(K.planned),left_to_spend:r(K.left),per_day_allowed:r(K.perDay),days_left:K.daysLeft,utilization_pct:Math.round(K.pct*100),status:STXT[K.st],variable_spent:r(K.variable)};
@@ -2330,7 +2340,7 @@ function shDec(){const d0=SH.id?S.dec[SH.id]:null,d=d0||SH.d||{};
 /* ---------- net worth, assets and long-range scenarios ---------- */
 const assets=()=>Object.values(S.assets).filter(a=>a&&a.name).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
 function netWorth(){const bk=meta().bank,A=avail(),fT=funds().reduce((a,f)=>a+fundBal(f),0),aT=assets().reduce((a,x)=>a+(+x.value||0),0),debt=activeLoans().reduce((a,l)=>a+(+l.balance||0),0),card=A.ok?A.cardTot:0;
-  const bank=bk&&bk.amount!=null?+bk.amount:null;return{ok:bank!=null||!!funds().length||!!aT||!!debt,bank,funds:r2(fT),assets:r2(aT),debt:r2(debt),card:r2(card),
+  const bank=bk&&bk.amount!=null?bankNow():null;return{ok:bank!=null||!!funds().length||!!aT||!!debt,bank,funds:r2(fT),assets:r2(aT),debt:r2(debt),card:r2(card),
     nw:r2((bank??0)+fT+aT-debt-card),liquid:bank==null?null:r2(bank+fT-card),missingBank:bank==null,estAssets:assets().some(a=>a.est!==false)}}
 function nwSnap(){if(!READY)return;const N=netWorth();if(!N.ok||N.missingBank)return;const id=mkey(),p=S.nw[id];const R0=x=>Math.round(x||0);
   if(p&&R0(p.nw)===R0(N.nw)&&R0(p.liquid)===R0(N.liquid)&&R0(p.debt)===R0(N.debt)&&R0(p.assets)===R0(N.assets))return;
@@ -2381,7 +2391,7 @@ function shAsset(){const a0=SH.id?S.assets[SH.id]:null,d=a0||SH.d||{};
 function eomParts(){const m=mkey(),K=calc(m);return{K,fixLeft:r2(K.ox.filter(o=>o.status==='planned').reduce((a,o)=>a+o.amount,0)),flexLeft:flexLeftOf(m),incLeft:r2(K.incPlanned)}}
 function whyData(k){const A=avail(),st=finStats(),E=eomParts(),N=netWorth(),fc=forecastEOM(),K=E.K;const L=(l,v,c='')=>({l,v,c});
   switch(k){
-   case'bank':return{t:'יתרת עו״ש',v:A.ok?A.bank:null,lines:A.ok?[L('היתרה שהזנת',A.bank),L('עודכנה',ago(A.at))]:[],src:'נתון שאתה מזין. מאזן לא מחוברת לבנק ולא יכולה לאמת אותו. כדאי לעדכן פעם בשבוע.'};
+   case'bank':return{t:'יתרת עו״ש',v:A.ok?A.bank:null,lines:A.ok?[L('היתרה שהזנת ('+ago(A.at)+')',A.manual),...(A.live.out?[L('הוצאות שנרשמו מאז',-A.live.out,'x')]:[]),...(A.live.fixed?[L('חיובים קבועים ששולמו מאז',-A.live.fixed,'x')]:[]),...(A.live.sav?[L('הפקדות לחיסכון מאז',-A.live.sav,'x')]:[]),...(A.live.in?[L('הכנסות שנרשמו מאז',A.live.in,'g')]:[])]:[],src:'היתרה מתעדכנת לבד: כל הוצאה, הכנסה, חיוב קבוע ששולם והפקדה שאתה רושם משנים אותה. עסקאות בכרטיס אשראי יורדות רק ביום החיוב של הכרטיס, ומזומן לא נספר. מאזן לא מחוברת לבנק, אז כדאי להשוות לבנק ולעדכן פעם בשבוע.'};
    case'card':return{t:'אשראי שטרם ירד',v:A.ok?A.cardTot:null,lines:A.ok?A.card.slice(0,20).map(x=>L((x.t.desc||catOf(x.t.catId)?.name||'עסקה')+' · יורד '+x.date.split('-').reverse().join('.')+(x.est?' (משוער)':''),-x.t.amount,'x')):[],src:'עסקאות בכרטיס אשראי נרשמות כהוצאה ביום העסקה, אבל יורדות מהבנק רק ביום החיוב. עד אז הן מופחתות מהיתרה הפנויה.'};
    case'charges':return{t:'חיובים קבועים צפויים',v:A.ok?A.chargesTot:null,lines:A.ok?A.charges.map(c=>L(c.o.it.name+' · '+c.o.date.split('-').reverse().join('.')+(c.why==='paidAfter'?' (שולם אחרי עדכון היתרה)':''),-c.amount,'x')):[],src:'חיובים קבועים עד סוף החודש שמועדם אחרי עדכון היתרה. חיוב ששולם לפני העדכון כבר בתוך היתרה.'};
    case'free':return{t:'פנוי באמת',v:A.ok?A.free:null,lines:A.ok?[L('יתרת עו״ש',A.bank),L('חיובים קבועים צפויים',-A.chargesTot,'x'),L('אשראי שטרם ירד',-A.cardTot,'x'),L('הקצאות חיסכון שטרם יצאו',-A.savTot,'x')]:[],src:'הכסף שבאמת אפשר להשתמש בו היום, אחרי כל מה שכבר מחויב. לא כולל הכנסות שעוד לא נכנסו.'};
@@ -2849,9 +2859,10 @@ function shMove(){const d=SH.d||{};const f=S.funds[d.fundId];if(!f){SH=null;retu
       else{const iid=uid();put('inc',iid,{id:iid,date,amount:a,type:'fund',desc:'משיכה מ'+f.name,moveId:id,createdAt:Date.now()});mv.incId=iid}}
     put('moves',id,mv);closeSheet();render();toast(dep?'ההפקדה נשמרה':'המשיכה נשמרה','good')})}
 
-function shBank(){const bk=meta().bank;
-  $('#shIn').innerHTML=shellH('יתרת חשבון הבנק',`${amtH(bk?Math.abs(bk.amount):'','היתרה כפי שמופיעה באפליקציית הבנק')}
-   <label class="sw"><span>החשבון ביתרת חובה (מינוס)</span><input type="checkbox" id="fNeg" ${bk&&bk.amount<0?'checked':''}></label>
+function shBank(){const bk=meta().bank,bn=bankNow();
+  $('#shIn').innerHTML=shellH('יתרת חשבון הבנק',`${amtH(bn!=null?Math.abs(bn):'','היתרה כפי שמופיעה באפליקציית הבנק')}
+   <label class="sw"><span>החשבון ביתרת חובה (מינוס)</span><input type="checkbox" id="fNeg" ${bn!=null&&bn<0?'checked':''}></label>
+   <p class="small mute" style="margin:0">היתרה מתעדכנת לבד בכל הוצאה או הכנסה שאתה רושם. עסקאות אשראי יורדות רק ביום החיוב של הכרטיס, ומזומן לא נספר. כאן מעדכנים כשרוצים להשוות למספר שבבנק.</p>
    <p class="small mute" style="margin:0">היתרה בבנק והתקציב שנשאר הם שני נתונים שונים. היתרה כוללת גם כסף שמיועד לחיובים עתידיים, כמו כרטיס אשראי, ולכן היא לא משפיעה על חישובי התקציב.</p>`);
   restoreForm(SH.form);
   bindShell(()=>{const a=pnum(fv('fAmt'));if(a==null)return fail('הזן סכום');const v=Math.abs(a)*(ck('fNeg')||a<0?-1:1);
