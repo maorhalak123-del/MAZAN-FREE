@@ -638,6 +638,7 @@ html[data-theme="dark"] body.fanon #fab{background:#e9eef6;color:#0b1220}
 @media(max-width:380px){.fvr{grid-template-columns:auto minmax(0,1fr) 84px}.fvr>.btn{grid-column:2/4}}
 .fvc .ci,.fvr .ci{flex:none}
 #sCyc,#sCard{min-width:128px}
+#updBar{position:fixed;z-index:60;top:calc(env(safe-area-inset-top) + 72px);left:50%;transform:translateX(-50%);min-height:44px;padding:8px 18px;border-radius:999px;background:var(--blue);color:#fff;font-weight:600;font-size:14px;white-space:nowrap;box-shadow:0 8px 24px -8px rgba(16,24,40,.45)}
 /* budget screen */
 .bh{padding:18px}.bcy{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .pill2{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:var(--bluel);color:var(--blued);font-weight:600;font-size:14px}.pill2 .ico{width:16px;height:16px}
@@ -797,6 +798,7 @@ const ALERT_OPTS=[70,80,90,100];
   meta/main   {bank:{amount,at},alerts:[..],setup}
  A paid fixed expense is tx "rx_{rid}_{date}", a received fixed income is inc "ri_{rid}_{date}": fixed ids, so no duplicates.
 */
+const APP_V='8.5';document.documentElement.dataset.v=APP_V;
 const COLS=['cats','bud','tx','inc','rexp','rinc','occ','funds','moves','meta','loans','imp','rules','chat','notes','recs','dec','assets','nw'];
 const S={ui:{tab:'home',month:mkey(),txf:'all',q:'',rsel:null,rspan:6,fixk:'x',budk:'c'}};COLS.forEach(c=>S[c]={});
 let DB=null,MODE='loading',READY=false;const got={},pending={};
@@ -1361,7 +1363,7 @@ function rRep(){const T=$('#t-rep'),span=S.ui.rspan,end=S.ui.month;const ms=[];f
 
 function rSet(){const T=$('#t-set'),bk=meta().bank,al=alerts();
   const n={tx:Object.keys(S.tx).length,inc:Object.keys(S.inc).length,r:Object.keys(S.rexp).length+Object.keys(S.rinc).length};
-  T.innerHTML=`<div class="card"><div class="eyebrow">חשבון</div><h2>יתרה והתראות</h2>
+  T.innerHTML=`<p class="tiny mute" style="margin:0 4px 8px">גרסה ${APP_V}</p><div class="card"><div class="eyebrow">חשבון</div><h2>יתרה והתראות</h2>
    <div class="srow"><span>יתרת חשבון הבנק<br><span class="tiny mute">${bk?'עודכן '+ago(bk.at):'לא הוזנה'}</span></span><span class="row">${bk?money(bankNow()):''}<button class="btn sm" id="sBank">עדכון</button></span></div>
    <div class="srow" style="display:grid;gap:8px"><span>התראה כשמגיעים לאחוזים האלה מהתקציב<br><span class="tiny mute">אפשר לבחור כמה. האחוז הנמוך ביותר מתחת ל-100 קובע מתי מוצג ״מתקרב לחריגה״.</span></span><div class="chips">${ALERT_OPTS.map(v=>`<button class="chip ${al.includes(v)?'on':''}" data-al="${v}" aria-pressed="${al.includes(v)}">${v}%</button>`).join('')}</div></div>
    <div class="srow"><span>החודש התקציבי מתחיל ב-<br><span class="tiny mute">${CYC()===1?'כרגע החודש נספר מה-1 עד סוף החודש':'כרגע החודש נספר מה-'+CYC()+' עד ה-'+(CYC()-1)+' בחודש הבא, למשל '+plab(mkey())}. מתאים למי שהמשכורת נכנסת באמצע החודש.</span></span><select class="inp sm" id="sCyc" style="width:auto" aria-label="יום תחילת החודש התקציבי">${Array.from({length:28},(_,i)=>i+1).map(d=>`<option value="${d}" ${CYC()===d?'selected':''}>${d===1?'1 (חודש רגיל)':d+' בחודש'}</option>`).join('')}</select></div>
@@ -3008,6 +3010,20 @@ if(window.__MAZAN_TEST__===true)window.__mz={S,calc,avail,budModel,setFx,pm,pSta
 })();
 }
 </script>
-<script>try{if(location.protocol==='https:'&&!/claude\.(ai|site)|claudeusercontent/.test(location.hostname)&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}</script>
+<script>
+/* installed copy: register the offline worker, and check for a newer version on opening and on returning to the app */
+(()=>{try{if(!/^https?:$/.test(location.protocol)||/claude\.(ai|site)|claudeusercontent/.test(location.hostname)||!('serviceWorker' in navigator))return;
+  navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).catch(()=>{});
+  const T0=Date.now();let last=0,busy=false,touched=false;addEventListener('pointerdown',()=>{touched=true},{once:true,capture:true});
+  const check=async()=>{const VER=document.documentElement.dataset.v;if(!VER||busy||Date.now()-last<6e4)return;busy=true;last=Date.now();
+    try{const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});const v=r.ok?(await r.json()).v:null;if(!v||v===VER)return;
+      const h=await fetch('index.html',{cache:'no-store'});if(!h.ok||!(await h.text()).includes("APP_V='"+v+"'"))return;
+      let tried=null;try{tried=sessionStorage.getItem('mazan_upd')}catch(e){}
+      if(tried!==v&&!touched&&!document.body.classList.contains('modal')&&Date.now()-T0<15000){try{sessionStorage.setItem('mazan_upd',v)}catch(e){}location.reload();return}
+      if(document.getElementById('updBar'))return;
+      const b=document.createElement('button');b.id='updBar';b.type='button';b.textContent='יש גרסה חדשה · הקש לרענון';b.addEventListener('click',()=>location.reload());document.body.appendChild(b)}
+    catch(e){last=0}finally{busy=false}};
+  setTimeout(check,300);document.addEventListener('visibilitychange',()=>{if(!document.hidden)check()});addEventListener('online',check)}catch(e){}})();
+</script>
 </body>
 </html>
